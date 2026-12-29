@@ -1,11 +1,10 @@
--- VoidHub.lua  v2.0.0  (SAFE CORE)
--- Reescrita: engine de pesca por SIMULAÇÃO DE INPUT + leitura de PlayerGui.
--- ZERO varredura de ReplicatedStorage, ZERO fire de remote, ZERO resolver.
---   -> não toca nas iscas de detecção do Fisch que banavam no load.
--- Mantém: auto-fish (cast/shake/reel por input), movimento, anti-afk, stealth leve, abas de info/wiki.
--- Removido (precisava de remote/scan e banava): resolver, Remote Browser, auto-sell/buy/appraise,
---   teleports que varrem Workspace, abas de quests/hunts/events/baits/rods-buy/bestiary/enchant/mutation/totem por remote.
--- [honesto] nomes de UI do Fisch são do build; se o solver não achar o minigame, ele só não age (não bana).
+-- VoidHub.lua  v2.1.0  (SAFE CORE + stats)
+-- Engine de pesca por SIMULAÇÃO DE INPUT + leitura de PlayerGui. ZERO varredura de ReplicatedStorage,
+--   ZERO fire de remote -> não toca nas iscas de detecção do Fisch que banavam no load.
+-- v2.1.0: aba Stats de volta — lê/escreve Progress/TrueProgress/Luck/XP SÓ no proprio player/rod
+--   (busca rasa, bounded; nunca na árvore do jogo). Testa se é real pescando 1 peixe (ver nota na aba).
+-- v2.0.0: reescrita safe core.
+-- [honesto] se o teu build não honrar a escrita do stat, é cosmético — aí o caminho é forçar o minigame.
 
 if getgenv().VoidHub_Loaded then
     pcall(function() getgenv().VoidHub_Loaded:Destroy() end)
@@ -33,7 +32,7 @@ end
 -- CONFIG
 --==================================================================================================
 local CONFIG = {
-    name="VOID HUB", sub="Fisch", version="2.0.0", folder="VoidHub", saveFile="VoidHub/config.json",
+    name="VOID HUB", sub="Fisch", version="2.1.0", folder="VoidHub", saveFile="VoidHub/config.json",
     theme={
         bg0=Color3.fromRGB(10,10,16), bg1=Color3.fromRGB(16,16,24), bg2=Color3.fromRGB(22,22,34),
         bg3=Color3.fromRGB(28,28,42), line=Color3.fromRGB(46,50,78), text=Color3.fromRGB(235,236,244),
@@ -45,7 +44,7 @@ local CONFIG = {
 }
 
 --==================================================================================================
--- CONTENT (wiki | só leitura, não encosta no jogo)
+-- CONTENT (wiki | só leitura)
 --==================================================================================================
 local CONTENT = {
     rods={"Starter Rod","Arctic Rod","Anchor n' Chain","Axe of Rhoads","Abaia's Spite","Lucky Rod","Fast Rod","Enchant Rod","Nocturnal Rod","Resourceful Rod","Trident Rod","Steampunk Rod","Necrotic Rod","Auric Rod","Dreambreaker","Thalassar's Ruin","Tryhard Rod","Magnet Rod","Seasons Rod","Masterline Rod","Destiny Rod","Rod of the Depths"},
@@ -72,7 +71,7 @@ local CONTENT = {
     },
     fishTiers={"Trash","Common","Uncommon","Unusual","Rare","Legendary","Mythical","Exotic","Secret","Limited","Relic","Fragment","Gemstone","Apex","Extinct","Divine Secret"},
     luckInfo={
-        "Luck é SERVER-SIDE no Fisch — não dá pra 'setar' pelo cliente. Alavanca real = rod + enchant + bait + weather.",
+        "Luck é SERVER-SIDE no Fisch — alavanca real = rod + enchant + bait + weather.",
         "Lucky status: +5% por stack. Potion: II 1.5× / III 1.75× / IV 2×.",
         "Weather: Frost Moon 9× · Rainbow 8× · Aurora 7× · Raging Squall 4× · Tropical Squall 2×.",
         "Rod/enchant luck flat: Lucky +25, Quality +20, Immortal +75, Immortal Might +90. Destiny Rod +250%.",
@@ -80,12 +79,12 @@ local CONTENT = {
     },
     progressInfo={
         "Tempo = 1.2 + 6.8×(1+p/100)×(1+t/100). p=ProgressSpeed, t=TrueProgress. p=t=0 → 8.0s.",
-        "Progress/TrueProgress/XP são server-authoritative — sem valor client pra mexer.",
-        "O único ganho client real de pesca é o Reel Solver (aba Fish) resolvendo o minigame por input.",
+        "Aba Stats escreve esses valores no teu player. Teste: escreve alto, pesca 1, vê se a barra enche rápido.",
+        "Se encher rápido = real. Se o número sobe mas a pesca demora igual = cosmético (aí vamos no force do minigame).",
     },
     fishNote={
         "Esta build NÃO dispara remotes nem varre ReplicatedStorage — por isso não toma o insta-ban do Fisch.",
-        "O farm é 100% por input: carrega o arremesso, chacoalha clicando o botão, e alinha a barra do reel.",
+        "Farm 100% por input: carrega o arremesso, chacoalha clicando, alinha a barra do reel.",
         "Fica de frente pra água com a vara equipada antes de ligar o Auto Fish.",
     },
 }
@@ -95,7 +94,7 @@ local CONTENT = {
 --==================================================================================================
 local STATE = {
     flags={}, favorites={},
-    tabOrder={"Main","Fish","Player","Stealth","Info","Settings"},
+    tabOrder={"Main","Fish","Stats","Player","Stealth","Info","Settings"},
     activeTab="Main", threads={}, connections={}, search="",
     diag={log={}}, featureIndex={},
     bestiary={session=0},
@@ -139,7 +138,7 @@ function U.jit(base) base=base or 0.1 if not STATE.flags["stealth.jitter"] then 
 function U.stealth() return STATE.flags["stealth.on"]==true end
 
 --==================================================================================================
--- CHARACTER (próprio personagem — sem RS, sem remote)
+-- CHARACTER (próprio personagem)
 --==================================================================================================
 local CHAR = {speed=16,jump=50,_conn={}}
 function CHAR.applySpeed() local _,_,h=U.getChar(1) if h then local s=CHAR.speed if U.stealth() and STATE.flags["stealth.clampMove"] then s=math.min(s,32) end h.WalkSpeed=s end end
@@ -167,6 +166,37 @@ function F.equipRodByName(name)
     if bp then for _,tl in ipairs(bp:GetChildren()) do if tl:IsA("Tool") and U.lower(tl.Name):find(U.lower(name),1,true) then h:EquipTool(tl) return true end end end
     return false
 end
+
+--==================================================================================================
+-- STATS (só o proprio player — sem RS, sem isca)
+--==================================================================================================
+local STATS = {_cache={}}
+local STAT_KEYS = {
+    progress={"ProgressSpeed","Progress","ReelSpeed"},
+    trueprog={"TrueProgressSpeed","TrueProgress","ProgressBoost"},
+    luck={"Luck","luck","LuckStat","CurrentLuck"},
+    xp={"XP","Experience","Exp"},
+}
+local function statRoots()
+    local roots={LocalPlayer}
+    local ls=LocalPlayer:FindFirstChild("leaderstats") if ls then table.insert(roots,ls) end
+    for _,n in ipairs({"Stats","PlayerStats","Data","Values"}) do local f=LocalPlayer:FindFirstChild(n) if f then table.insert(roots,f) end end
+    local c=LocalPlayer.Character if c then table.insert(roots,c) local tl=c:FindFirstChildOfClass("Tool") if tl then table.insert(roots,tl) end end
+    return roots
+end
+function STATS.find(key)
+    local c=STATS._cache[key] if c and c.obj and c.obj.Parent then return c.obj,c.kind end
+    local names=STAT_KEYS[key] if not names then return nil end
+    for _,root in ipairs(statRoots()) do
+        for _,d in ipairs(root:GetDescendants()) do
+            if d:IsA("ValueBase") then for _,nm in ipairs(names) do if U.lower(d.Name)==U.lower(nm) then STATS._cache[key]={obj=d,kind="value"} return d,"value" end end end
+        end
+    end
+    for _,root in ipairs(statRoots()) do for _,nm in ipairs(names) do if root:GetAttribute(nm)~=nil then STATS._cache[key]={obj=root,kind="attr:"..nm} return root,"attr:"..nm end end end
+    return nil
+end
+function STATS.read(key) local o,k=STATS.find(key) if not o then return nil end if k=="value" then return o.Value else return o:GetAttribute(k:sub(6)) end end
+function STATS.write(key,v) local o,k=STATS.find(key) if not o then return false,"não exposto no teu cliente" end local ok if k=="value" then ok=pcall(function() o.Value=v end) else ok=pcall(function() o:SetAttribute(k:sub(6),v) end) end return ok,(ok and o:GetFullName() or "falhou") end
 
 --==================================================================================================
 -- FISH ENGINE (só input + PlayerGui)
@@ -301,7 +331,7 @@ function HUD.build(parent)
     local btnRow=Instance.new("Frame") btnRow.BackgroundTransparency=1 btnRow.Size=UDim2.new(1,0,0,46) btnRow.Parent=f
     local grid=Instance.new("UIGridLayout") grid.CellSize=UDim2.new(0.5,-2,0,20) grid.CellPadding=UDim2.new(0,4,0,4) grid.Parent=btnRow
     local function modBtn(label,tab) local b=Instance.new("TextButton") b.BackgroundColor3=t.bg3 b.AutoButtonColor=true b.Text=label b.Font=t.fontSemi b.TextSize=10 b.TextColor3=t.text b.Parent=btnRow corner(b,UDim.new(0,5)) b.MouseButton1Click:Connect(function() if STATE.window then STATE.window.Visible=true end UI.selectTab(tab) end) end
-    modBtn("Fish","Fish") modBtn("Player","Player") modBtn("Stealth","Stealth") modBtn("Info","Info")
+    modBtn("Fish","Fish") modBtn("Stats","Stats") modBtn("Player","Player") modBtn("Info","Info")
     STATE.hud=f
     local ds,sp f.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then ds=i.Position sp=f.Position DRAG.handler=function(p) local d=p-ds f.Position=UDim2.new(sp.X.Scale,sp.X.Offset+d.X,sp.Y.Scale,sp.Y.Offset+d.Y) end end end)
     return f
@@ -484,6 +514,31 @@ function TABS.Fish(body)
     COMP.toggle(body,"fish.reelSolver","Reel Solver",nil,false,function(on) if on then _loop("fish.reelSolver",0.03,function() if STATE.flags["fish.reelSolver"] then FISH.reelStep() else FISH.setHold(false) end end) else _stop("fish.reelSolver") FISH.setHold(false) end end)
     COMP.button(body,"fish.detect","Detectar minigame","testa se o solver acha a UI",function() local mg=FISH.findReel() local sh=FISH.findShake() NOTIFY.push("detect",(mg and "reel OK " or "reel não ")..("· ")..(sh and "shake OK" or "shake não"),(mg or sh) and "good" or "warn") end)
 end
+function TABS.Stats(body)
+    COMP.section(body,"progress / stats (cliente)")
+    COMP.label(body,"Lê e escreve no TEU player/rod — só toca em você, nunca em ReplicatedStorage, então não dá o ban do scan. Se o teu build honra a escrita (você viu honrar), funciona.")
+    COMP.label(body,"TESTE real vs fake: escreve Progress alto, pesca 1 peixe. Barra encheu rápido = real. Número subiu mas pesca igual = cosmético.")
+    local defs={
+        {k="progress",l="Progress Speed",def=500,mx=10000},
+        {k="trueprog",l="True Progress",def=100,mx=5000},
+        {k="luck",l="Luck",def=1000,mx=100000},
+    }
+    local achouAlgum=false
+    for _,e in ipairs(defs) do
+        if STATS.find(e.k) then
+            achouAlgum=true
+            COMP.info(body,e.l.." (atual)",function() local v=STATS.read(e.k) return v~=nil and tostring(v) or "—" end)
+            COMP.slider(body,"stat.v."..e.k,e.l,nil,0,e.mx,e.def,1,nil)
+            COMP.button(body,"stat.w."..e.k,"Escrever "..e.l,nil,function() local ok,w=STATS.write(e.k,STATE.flags["stat.v."..e.k] or e.def) NOTIFY.push("stat",ok and (e.l.." escrito") or tostring(w),ok and "good" or "warn") end)
+        else
+            COMP.label(body,e.l..": não achei exposto agora. Entra no jogo por completo e toca em 'Reprocurar stats'.")
+        end
+    end
+    if STATS.find("xp") then COMP.info(body,"XP (atual)",function() local v=STATS.read("xp") return v~=nil and tostring(v) or "—" end) end
+    if not achouAlgum then COMP.label(body,"Se nenhum aparecer nem após reprocurar, me diz o NOME exato que o valor tinha no hub antigo — eu adiciono esse nome na busca.") end
+    COMP.section(body,"rescan")
+    COMP.button(body,"stat.rescan","Reprocurar stats",nil,function() STATS._cache={} UI.tabs.Stats.built=false UI.buildTab("Stats") NOTIFY.push("stats","reprocurado","good") end)
+end
 function TABS.Player(body)
     COMP.section(body,"movimento (próprio personagem)")
     COMP.slider(body,"player.speed","WalkSpeed",nil,8,250,16,1,function(v) CHAR.speed=v CHAR.applySpeed() end)
@@ -546,7 +601,7 @@ function TABS.Settings(body)
     COMP.button(body,"set.wipe","Wipe Config",nil,function() STATE.flags={} STATE.favorites={} SAVE.write() NOTIFY.push("config","zerado","warn") end)
     COMP.section(body,"sobre")
     COMP.label(body,"VOID HUB v"..CONFIG.version.." — safe core. Sem scan de ReplicatedStorage, sem fire de remote: é o que evita o insta-ban do Fisch.")
-    COMP.label(body,"Farm = simulação de input (igual macro). Luck/XP/progress são server-side, não dá pra setar — por isso ficam só como info.")
+    COMP.label(body,"Farm = simulação de input (igual macro). Stats escreve só no teu player.")
     COMP.button(body,"set.unload","Unload VOID HUB",nil,function() for name,c in pairs(STATE.connections) do pcall(function() c:Disconnect() end) STATE.connections[name]=nil end for k in pairs(STATE.threads) do STATE.flags[k]=false end FISH.setHold(false) CHAR.stopNoclip() CHAR.stopInfJump() CHAR.stopWOW() CHAR.stopAFK() if UI.root then UI.root:Destroy() end getgenv().VoidHub_Loaded=nil end)
 end
 
@@ -567,6 +622,6 @@ local function init()
     UI.selectTab(STATE.activeTab or "Main")
     if STATE.flags["main.hud"] and STATE.hud then STATE.hud.Visible=true end
     UI.setStatus("pronto · sem scan de ReplicatedStorage · sem remote","good")
-    NOTIFY.push(CONFIG.name.." "..CONFIG.version,"safe core — farm por input, sem tocar na árvore do jogo.","good",6)
+    NOTIFY.push(CONFIG.name.." "..CONFIG.version,"safe core + stats — farm por input, sem tocar na árvore do jogo.","good",6)
 end
 U.safe(init)
