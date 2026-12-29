@@ -1,10 +1,8 @@
--- VoidHub.lua  v2.1.0  (SAFE CORE + stats)
--- Engine de pesca por SIMULAÇÃO DE INPUT + leitura de PlayerGui. ZERO varredura de ReplicatedStorage,
---   ZERO fire de remote -> não toca nas iscas de detecção do Fisch que banavam no load.
--- v2.1.0: aba Stats de volta — lê/escreve Progress/TrueProgress/Luck/XP SÓ no proprio player/rod
---   (busca rasa, bounded; nunca na árvore do jogo). Testa se é real pescando 1 peixe (ver nota na aba).
--- v2.0.0: reescrita safe core.
--- [honesto] se o teu build não honrar a escrita do stat, é cosmético — aí o caminho é forçar o minigame.
+-- VoidHub.lua  v2.2.0  (SAFE CORE + never-lose reel)
+-- Pesca por SIMULAÇÃO DE INPUT + leitura de PlayerGui. ZERO scan de ReplicatedStorage, ZERO remote.
+-- v2.2.0: reel never-lose (controlador por frame mantém a barra no peixe), shake click-mode rápido,
+--   Stats com controles sempre visíveis + nome custom, turbo + auto-recast.
+-- v2.1.0: aba Stats (player-only). v2.0.0: reescrita safe core (fim do insta-ban).
 
 if getgenv().VoidHub_Loaded then
     pcall(function() getgenv().VoidHub_Loaded:Destroy() end)
@@ -32,7 +30,7 @@ end
 -- CONFIG
 --==================================================================================================
 local CONFIG = {
-    name="VOID HUB", sub="Fisch", version="2.1.0", folder="VoidHub", saveFile="VoidHub/config.json",
+    name="VOID HUB", sub="Fisch", version="2.2.0", folder="VoidHub", saveFile="VoidHub/config.json",
     theme={
         bg0=Color3.fromRGB(10,10,16), bg1=Color3.fromRGB(16,16,24), bg2=Color3.fromRGB(22,22,34),
         bg3=Color3.fromRGB(28,28,42), line=Color3.fromRGB(46,50,78), text=Color3.fromRGB(235,236,244),
@@ -62,30 +60,21 @@ local CONTENT = {
     totems={
         {name="Frost Moon",note="luck 9×"},{name="Rainbow",note="luck 8× · 1.5× coins"},{name="Aurora",note="luck 7×"},
         {name="Raging Squall",note="luck 4×"},{name="Tropical Squall",note="luck 2×"},{name="Starfall",note="+10% true progress"},
-        {name="Eclipse",note="Ancient Isle"},{name="Blue Moon",note="Snowcap · 1.2M"},
     },
     events={
-        {name="Shark Hunt",note="até pescar"},{name="Apex Shark Hunt",note="até pescar"},{name="Megalodon Hunt",note="15 min"},
-        {name="Zeus Storm",note="15 min · perigoso"},{name="Poseidon Wrath",note="6 min"},{name="Blizzard",note="8 min"},
-        {name="Lucky Pool",note="4 min"},{name="Whirlpool",note="100 s"},{name="Nuke",note="30 min"},{name="Atomic Nuke",note="45 min"},
+        {name="Shark Hunt",note="até pescar"},{name="Megalodon Hunt",note="15 min"},{name="Zeus Storm",note="15 min · perigoso"},
+        {name="Poseidon Wrath",note="6 min"},{name="Blizzard",note="8 min"},{name="Lucky Pool",note="4 min"},{name="Nuke",note="30 min"},{name="Atomic Nuke",note="45 min"},
     },
     fishTiers={"Trash","Common","Uncommon","Unusual","Rare","Legendary","Mythical","Exotic","Secret","Limited","Relic","Fragment","Gemstone","Apex","Extinct","Divine Secret"},
+    reelInfo={
+        "Reel: SEGURAR = barra pra direita · SOLTAR = barra pra esquerda.",
+        "Progresso sobe com o peixe DENTRO da barra branca, cai quando sai.",
+        "Control = largura da barra (mais fácil). Resilience = velocidade do peixe (menor = mais lento).",
+        "O Never-Lose controla por frame pra manter o peixe sempre dentro da barra.",
+    },
     luckInfo={
-        "Luck é SERVER-SIDE no Fisch — alavanca real = rod + enchant + bait + weather.",
-        "Lucky status: +5% por stack. Potion: II 1.5× / III 1.75× / IV 2×.",
+        "Luck real = rod + enchant + bait + weather. Destiny Rod +250%, Lucky +25, Quality +20.",
         "Weather: Frost Moon 9× · Rainbow 8× · Aurora 7× · Raging Squall 4× · Tropical Squall 2×.",
-        "Rod/enchant luck flat: Lucky +25, Quality +20, Immortal +75, Immortal Might +90. Destiny Rod +250%.",
-        "Luck muda só QUAIS peixes você pega — não peso, mutação nem appraisal.",
-    },
-    progressInfo={
-        "Tempo = 1.2 + 6.8×(1+p/100)×(1+t/100). p=ProgressSpeed, t=TrueProgress. p=t=0 → 8.0s.",
-        "Aba Stats escreve esses valores no teu player. Teste: escreve alto, pesca 1, vê se a barra enche rápido.",
-        "Se encher rápido = real. Se o número sobe mas a pesca demora igual = cosmético (aí vamos no force do minigame).",
-    },
-    fishNote={
-        "Esta build NÃO dispara remotes nem varre ReplicatedStorage — por isso não toma o insta-ban do Fisch.",
-        "Farm 100% por input: carrega o arremesso, chacoalha clicando, alinha a barra do reel.",
-        "Fica de frente pra água com a vara equipada antes de ligar o Auto Fish.",
     },
 }
 
@@ -129,16 +118,11 @@ function U.makeFolder() if makefolder and isfolder and not isfolder(CONFIG.folde
 function U.writeJson(p,d) if not writefile then return false end local ok,s=pcall(HttpService.JSONEncode,HttpService,d) if not ok then return false end return pcall(writefile,p,s) end
 function U.readJson(p) if not (isfile and readfile and isfile(p)) then return nil end local ok,r=pcall(readfile,p) if not ok then return nil end local o,d=pcall(HttpService.JSONDecode,HttpService,r) if not o then return nil end return d end
 function U.isNightInGame() local ct=Lighting.ClockTime return ct<6 or ct>=18 end
-function U.weatherGuess()
-    for _,a in ipairs({"Weather","CurrentWeather","ActiveWeather"}) do local v=Workspace:GetAttribute(a) if v then return tostring(v) end end
-    local v=LocalPlayer:GetAttribute("Weather") if v then return tostring(v) end
-    return "—"
-end
-function U.jit(base) base=base or 0.1 if not STATE.flags["stealth.jitter"] then return base end return base*(0.85+math.random()*0.30) end
+function U.jit(base) base=base or 0.1 if STATE.flags["fish.turbo"] then return base end if not STATE.flags["stealth.jitter"] then return base end return base*(0.85+math.random()*0.30) end
 function U.stealth() return STATE.flags["stealth.on"]==true end
 
 --==================================================================================================
--- CHARACTER (próprio personagem)
+-- CHARACTER
 --==================================================================================================
 local CHAR = {speed=16,jump=50,_conn={}}
 function CHAR.applySpeed() local _,_,h=U.getChar(1) if h then local s=CHAR.speed if U.stealth() and STATE.flags["stealth.clampMove"] then s=math.min(s,32) end h.WalkSpeed=s end end
@@ -154,7 +138,7 @@ function CHAR.stopAFK() if CHAR._conn.afk then CHAR._conn.afk:Disconnect() CHAR.
 LocalPlayer.CharacterAdded:Connect(function() task.wait(0.4) if CHAR.speed~=16 then CHAR.applySpeed() end if CHAR.jump~=50 then CHAR.applyJump() end end)
 
 --==================================================================================================
--- F — leitura leve (próprio player, sem RS)
+-- F — leitura leve
 --==================================================================================================
 local F = {}
 function F.listLeaderstats(key) local l=LocalPlayer:FindFirstChild("leaderstats") if not l then return nil end for _,s in ipairs(l:GetChildren()) do if U.lower(s.Name):find(U.lower(key)) then return s.Value end end return nil end
@@ -168,100 +152,117 @@ function F.equipRodByName(name)
 end
 
 --==================================================================================================
--- STATS (só o proprio player — sem RS, sem isca)
+-- STATS (só o proprio player)
 --==================================================================================================
 local STATS = {_cache={}}
 local STAT_KEYS = {
-    progress={"ProgressSpeed","Progress","ReelSpeed"},
+    progress={"ProgressSpeed","Progress","ReelSpeed","ProgressMultiplier"},
     trueprog={"TrueProgressSpeed","TrueProgress","ProgressBoost"},
     luck={"Luck","luck","LuckStat","CurrentLuck"},
-    xp={"XP","Experience","Exp"},
+    xp={"XP","Experience","Exp","Level"},
 }
 local function statRoots()
     local roots={LocalPlayer}
     local ls=LocalPlayer:FindFirstChild("leaderstats") if ls then table.insert(roots,ls) end
-    for _,n in ipairs({"Stats","PlayerStats","Data","Values"}) do local f=LocalPlayer:FindFirstChild(n) if f then table.insert(roots,f) end end
+    for _,n in ipairs({"Stats","PlayerStats","Data","Values","Character"}) do local f=LocalPlayer:FindFirstChild(n) if f then table.insert(roots,f) end end
     local c=LocalPlayer.Character if c then table.insert(roots,c) local tl=c:FindFirstChildOfClass("Tool") if tl then table.insert(roots,tl) end end
     return roots
 end
-function STATS.find(key)
-    local c=STATS._cache[key] if c and c.obj and c.obj.Parent then return c.obj,c.kind end
-    local names=STAT_KEYS[key] if not names then return nil end
+function STATS.findByNames(names)
     for _,root in ipairs(statRoots()) do
         for _,d in ipairs(root:GetDescendants()) do
-            if d:IsA("ValueBase") then for _,nm in ipairs(names) do if U.lower(d.Name)==U.lower(nm) then STATS._cache[key]={obj=d,kind="value"} return d,"value" end end end
+            if d:IsA("ValueBase") then for _,nm in ipairs(names) do if U.lower(d.Name)==U.lower(nm) then return d,"value" end end end
         end
     end
-    for _,root in ipairs(statRoots()) do for _,nm in ipairs(names) do if root:GetAttribute(nm)~=nil then STATS._cache[key]={obj=root,kind="attr:"..nm} return root,"attr:"..nm end end end
+    for _,root in ipairs(statRoots()) do for _,nm in ipairs(names) do if root:GetAttribute(nm)~=nil then return root,"attr:"..nm end end end
     return nil
 end
+function STATS.find(key) local c=STATS._cache[key] if c and c.obj and c.obj.Parent then return c.obj,c.kind end local o,k=STATS.findByNames(STAT_KEYS[key] or {}) if o then STATS._cache[key]={obj=o,kind=k} end return o,k end
 function STATS.read(key) local o,k=STATS.find(key) if not o then return nil end if k=="value" then return o.Value else return o:GetAttribute(k:sub(6)) end end
-function STATS.write(key,v) local o,k=STATS.find(key) if not o then return false,"não exposto no teu cliente" end local ok if k=="value" then ok=pcall(function() o.Value=v end) else ok=pcall(function() o:SetAttribute(k:sub(6),v) end) end return ok,(ok and o:GetFullName() or "falhou") end
+function STATS.writeNames(names,v)
+    local o,k=STATS.findByNames(names) if not o then return false,"não achei: "..table.concat(names,", ") end
+    local ok if k=="value" then ok=pcall(function() o.Value=v end) else ok=pcall(function() o:SetAttribute(k:sub(6),v) end) end
+    return ok,(ok and o:GetFullName() or "falhou escrever")
+end
+function STATS.write(key,v) return STATS.writeNames(STAT_KEYS[key] or {},v) end
 
 --==================================================================================================
--- FISH ENGINE (só input + PlayerGui)
+-- FISH ENGINE (input + PlayerGui | never-lose por frame)
 --==================================================================================================
 local function pgui() return LocalPlayer:FindFirstChild("PlayerGui") end
-local FISH = {_holding=false,_mg=nil,_bar=nil,_fish=nil,_lastFind=0}
+local FISH = {_holding=false,_mg=nil,_bar=nil,_fish=nil,_lastFind=0,_reelConn=nil}
 function FISH.center() local cam=Workspace.CurrentCamera local vp=cam and cam.ViewportSize or Vector2.new(800,600) return math.floor(vp.X/2),math.floor(vp.Y/2) end
 function FISH.mouse(x,y,down) pcall(function() VirtualInputManager:SendMouseButtonEvent(x,y,0,down,game,0) end) end
 function FISH.tap(x,y) FISH.mouse(x,y,true) task.wait() FISH.mouse(x,y,false) end
 function FISH.tapButton(b) local p=b.AbsolutePosition local s=b.AbsoluteSize FISH.tap(math.floor(p.X+s.X/2),math.floor(p.Y+s.Y/2)) end
 function FISH.setHold(down) if down==FISH._holding then return end FISH._holding=down local x,y=FISH.center() FISH.mouse(x,y,down) end
 function FISH.castOnce(charge) local x,y=FISH.center() FISH.mouse(x,y,true) task.wait(math.clamp(charge or 1,0.05,5)) FISH.mouse(x,y,false) end
+function FISH.key(kc) pcall(function() VirtualInputManager:SendKeyEvent(true,kc,false,game) task.wait() VirtualInputManager:SendKeyEvent(false,kc,false,game) end) end
 function FISH.findShake()
     local g=pgui() if not g then return nil end
     for _,d in ipairs(g:GetDescendants()) do
         if (d:IsA("TextButton") or d:IsA("ImageButton")) and d.Visible and d.AbsoluteSize.X>10 then
             local n=U.lower(d.Name) local tx=d:IsA("TextButton") and U.lower(d.Text) or ""
-            if n:find("shake") or tx:find("shake") or n:find("click") or tx=="!" then return d end
+            if n:find("shake") or tx:find("shake") or n:find("safezone") or n:find("click") or tx=="!" then return d end
         end
     end
     return nil
 end
+function FISH.doShake()
+    local x,y=FISH.center()
+    for _=1,3 do FISH.tap(x,y) end
+    local b=FISH.findShake() if b then FISH.tapButton(b) end
+    if STATE.flags["fish.shakeKey"] then FISH.key(Enum.KeyCode.Space) end
+end
 function FISH.findReel()
     if FISH._mg and FISH._mg.Parent and FISH._mg.Visible and FISH._bar and FISH._bar.Parent and FISH._fish and FISH._fish.Parent then return FISH._mg,FISH._bar,FISH._fish end
-    if os.clock()-FISH._lastFind<0.2 then return nil end
+    if os.clock()-FISH._lastFind<0.15 then return nil end
     FISH._lastFind=os.clock()
     FISH._mg,FISH._bar,FISH._fish=nil,nil,nil
     local g=pgui() if not g then return nil end
     for _,d in ipairs(g:GetDescendants()) do
         if (d:IsA("Frame") or d:IsA("CanvasGroup")) and d.Visible and d.AbsoluteSize.X>60 then
             local n=U.lower(d.Name)
-            if n:find("reel") or n:find("minigame") or n:find("fishing") then
+            if n:find("reel") or n:find("minigame") or n:find("fishing") or n:find("bar") then
                 local bar,fish
-                for _,c in ipairs(d:GetDescendants()) do if (c:IsA("Frame") or c:IsA("ImageLabel")) then local cn=U.lower(c.Name) if (not bar) and (cn:find("playerbar") or cn:find("bar") or cn:find("slider") or cn:find("white")) then bar=c end if (not fish) and (cn:find("fish") or cn:find("indicator") or cn:find("marker") or cn:find("target")) then fish=c end end end
-                if bar and fish then FISH._mg,FISH._bar,FISH._fish=d,bar,fish return d,bar,fish end
+                for _,c in ipairs(d:GetDescendants()) do if (c:IsA("Frame") or c:IsA("ImageLabel")) then local cn=U.lower(c.Name) if (not bar) and (cn:find("playerbar") or cn:find("controlbar") or cn:find("bar") or cn:find("slider") or cn:find("white")) then bar=c end if (not fish) and (cn:find("fish") or cn:find("indicator") or cn:find("marker") or cn:find("target")) then fish=c end end end
+                if bar and fish and bar~=fish then FISH._mg,FISH._bar,FISH._fish=d,bar,fish return d,bar,fish end
             end
         end
     end
     return nil
 end
-function FISH.reelStep()
-    local mg,bar,fish=FISH.findReel()
-    if not mg then if FISH._holding then FISH.setHold(false) end return false end
-    local bc=bar.AbsolutePosition.X+bar.AbsoluteSize.X/2
-    local fc=fish.AbsolutePosition.X+fish.AbsoluteSize.X/2
-    FISH.setHold(fc>bc)
-    return true
+function FISH.startReelController()
+    if FISH._reelConn then return end
+    FISH._reelConn=RunService.RenderStepped:Connect(function()
+        if not (STATE.flags["fish.farm"] or STATE.flags["fish.reelSolver"]) then if FISH._holding then FISH.setHold(false) end return end
+        local mg,bar,fish=FISH.findReel()
+        if not mg then if FISH._holding then FISH.setHold(false) end return end
+        local barC=bar.AbsolutePosition.X+bar.AbsoluteSize.X/2
+        local fishC=fish.AbsolutePosition.X+fish.AbsoluteSize.X/2
+        local bias=STATE.flags["fish.reelBias"] or 0
+        FISH.setHold(fishC>(barC+bias))
+    end)
 end
+function FISH.stopReelController() if FISH._reelConn then FISH._reelConn:Disconnect() FISH._reelConn=nil end FISH.setHold(false) end
 function FISH.tick()
     if STATE.flags["fish.autoEquip"] and not F.equippedRodName() then F.equipRodByName(STATE.flags["fish.rodName"] or "") task.wait(U.jit(0.3)) end
     FISH.castOnce(STATE.flags["fish.charge"] or 1.0)
-    task.wait(U.jit(0.5))
+    task.wait(STATE.flags["fish.turbo"] and 0.2 or U.jit(0.5))
     local t0=os.clock()
-    while STATE.flags["fish.farm"] and os.clock()-t0<(STATE.flags["fish.shakeTimeout"] or 6) do
+    while STATE.flags["fish.farm"] and os.clock()-t0<(STATE.flags["fish.shakeTimeout"] or 8) do
         if FISH.findReel() then break end
-        local b=FISH.findShake() if b then FISH.tapButton(b) end
-        task.wait(U.jit(0.08))
+        FISH.doShake()
+        task.wait(STATE.flags["fish.turbo"] and 0.03 or U.jit(0.06))
     end
-    local t1=os.clock()
-    while STATE.flags["fish.farm"] and os.clock()-t1<(STATE.flags["fish.reelTimeout"] or 10) do
-        if not FISH.reelStep() then break end
-        task.wait(0.05)
+    local t1=os.clock() local seen=false
+    while STATE.flags["fish.farm"] and os.clock()-t1<(STATE.flags["fish.reelTimeout"] or 15) do
+        if FISH.findReel() then seen=true elseif seen then break end
+        task.wait(0.1)
     end
     FISH.setHold(false)
     STATE.bestiary.session=STATE.bestiary.session+1
+    task.wait(STATE.flags["fish.turbo"] and 0.05 or U.jit(0.2))
 end
 
 --==================================================================================================
@@ -352,7 +353,7 @@ function UI.build()
     local tm=Instance.new("Frame") tm.BackgroundColor3=t.bg1 tm.BorderSizePixel=0 tm.Size=UDim2.new(1,0,0,16) tm.Position=UDim2.new(0,0,1,-16) tm.Parent=top
     local brand=Instance.new("TextLabel") brand.BackgroundTransparency=1 brand.Position=UDim2.new(0,16,0,0) brand.Size=UDim2.new(0,220,1,0) brand.Font=t.fontBold brand.Text=CONFIG.name brand.TextSize=18 brand.TextColor3=t.text brand.TextXAlignment=Enum.TextXAlignment.Left brand.Parent=top
     local bgr=Instance.new("UIGradient") bgr.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,t.accent),ColorSequenceKeypoint.new(0.5,t.accent2),ColorSequenceKeypoint.new(1,t.accent3)}) bgr.Parent=brand
-    local sub=Instance.new("TextLabel") sub.BackgroundTransparency=1 sub.Position=UDim2.new(0,136,0,0) sub.Size=UDim2.new(0,220,1,0) sub.Font=t.font sub.Text="// "..CONFIG.sub.."  v"..CONFIG.version.."  (safe core)" sub.TextSize=11 sub.TextColor3=t.muted sub.TextXAlignment=Enum.TextXAlignment.Left sub.Parent=top
+    local sub=Instance.new("TextLabel") sub.BackgroundTransparency=1 sub.Position=UDim2.new(0,136,0,0) sub.Size=UDim2.new(0,220,1,0) sub.Font=t.font sub.Text="// "..CONFIG.sub.."  v"..CONFIG.version sub.TextSize=11 sub.TextColor3=t.muted sub.TextXAlignment=Enum.TextXAlignment.Left sub.Parent=top
 
     local function mkBtn(txt,col,x) local b=Instance.new("TextButton") b.Size=UDim2.new(0,34,0,30) b.Position=UDim2.new(1,x,0,8) b.BackgroundColor3=col b.AutoButtonColor=true b.Text=txt b.Font=t.fontBold b.TextSize=16 b.TextColor3=t.bg0 b.ZIndex=3 b.Parent=top corner(b,UDim.new(0,8)) return b end
     local closeBtn=mkBtn("X",t.bad,-44) local maxBtn=mkBtn("+",t.warn,-84) local minBtn=mkBtn("—",t.good,-124)
@@ -368,7 +369,7 @@ function UI.build()
 
     local status=Instance.new("Frame") status.BackgroundColor3=t.bg1 status.BorderSizePixel=0 status.Position=UDim2.new(0,0,1,-24) status.Size=UDim2.new(1,0,0,24) status.Parent=win corner(status,UDim.new(0,14))
     local sm=Instance.new("Frame") sm.BackgroundColor3=t.bg1 sm.BorderSizePixel=0 sm.Size=UDim2.new(1,0,0,16) sm.Parent=status
-    local statusText=Instance.new("TextLabel") statusText.BackgroundTransparency=1 statusText.Size=UDim2.new(1,-20,1,0) statusText.Position=UDim2.new(0,10,0,0) statusText.Font=t.font statusText.TextSize=11 statusText.TextColor3=t.muted statusText.Text="pronto · sem scan de ReplicatedStorage" statusText.TextXAlignment=Enum.TextXAlignment.Left statusText.Parent=status UI.statusBar=statusText
+    local statusText=Instance.new("TextLabel") statusText.BackgroundTransparency=1 statusText.Size=UDim2.new(1,-20,1,0) statusText.Position=UDim2.new(0,10,0,0) statusText.Font=t.font statusText.TextSize=11 statusText.TextColor3=t.muted statusText.Text="pronto" statusText.TextXAlignment=Enum.TextXAlignment.Left statusText.Parent=status UI.statusBar=statusText
 
     for i,name in ipairs(STATE.tabOrder) do
         local tb=Instance.new("TextButton") tb.BackgroundColor3=t.bg2 tb.BackgroundTransparency=1 tb.AutoButtonColor=false tb.Size=UDim2.new(1,0,0,30) tb.Text="" tb.Parent=tabScroll corner(tb,UDim.new(0,7))
@@ -483,6 +484,9 @@ end
 -- TABS
 --==================================================================================================
 local TABS = {}
+local function startFarm() STATE.flags["fish.farm"]=true FISH.startReelController() _loop("fish.farm",0.05,FISH.tick) NOTIFY.push("fish","auto fish ligado","good") UI.setStatus("auto fish rodando","good") end
+local function stopFarm() STATE.flags["fish.farm"]=false STATE.flags["fish.reelSolver"]=false FISH.setHold(false) NOTIFY.push("stop","parado","warn") UI.setStatus("parado","warn") end
+
 function TABS.Main(body)
     COMP.section(body,"status")
     COMP.info(body,"money",function() local v=F.listLeaderstats("money") or F.listLeaderstats("coin") or F.listLeaderstats("cash") return v and ("$"..U.comma(v)) or "—" end)
@@ -492,117 +496,101 @@ function TABS.Main(body)
     COMP.info(body,"farm",function() return STATE.flags["fish.farm"] and "ON" or "off" end)
     COMP.section(body,"controle")
     COMP.toggle(body,"main.hud","Mostrar HUD",nil,false,function(on) if STATE.hud then STATE.hud.Visible=on end end)
-    COMP.button(body,"main.start","Start Auto Fish","fica de frente pra água c/ vara equipada",function() STATE.flags["fish.farm"]=true _loop("fish.farm",0.1,FISH.tick) NOTIFY.push("fish","auto fish ligado","good") UI.setStatus("auto fish rodando (input)","good") end)
-    COMP.button(body,"main.stop","Stop",nil,function() STATE.flags["fish.farm"]=false STATE.flags["fish.reelSolver"]=false FISH.setHold(false) NOTIFY.push("stop","parado","warn") UI.setStatus("parado","warn") end)
-    COMP.section(body,"nota")
-    for _,s in ipairs(CONTENT.fishNote) do COMP.label(body,"• "..s) end
+    COMP.button(body,"main.start","Start Auto Fish","fica de frente pra água c/ vara equipada",function() startFarm() end)
+    COMP.button(body,"main.stop","Stop",nil,function() stopFarm() end)
+    COMP.section(body,"como o reel funciona")
+    for _,s in ipairs(CONTENT.reelInfo) do COMP.label(body,"• "..s) end
 end
 function TABS.Fish(body)
-    COMP.section(body,"auto fish (por input — sem remote)")
-    COMP.label(body,"Carrega o arremesso segurando, chacoalha clicando o botão da tela, e alinha a barra do reel. Posiciona de frente pra água antes de ligar.")
-    COMP.button(body,"fish.start","Start Auto Fish",nil,function() STATE.flags["fish.farm"]=true _loop("fish.farm",0.1,FISH.tick) NOTIFY.push("fish","ligado","good") end)
-    COMP.button(body,"fish.stop","Stop Auto Fish",nil,function() STATE.flags["fish.farm"]=false FISH.setHold(false) NOTIFY.push("fish","parado","warn") end)
-    COMP.slider(body,"fish.charge","Tempo de carga do arremesso (s)","uncalibrated — ajusta pro teu",0.1,3,1.0,0.1,nil)
-    COMP.slider(body,"fish.shakeTimeout","Timeout shake (s)",nil,2,15,6,1,nil)
-    COMP.slider(body,"fish.reelTimeout","Timeout reel (s)",nil,3,25,10,1,nil)
-    COMP.section(body,"vara")
+    COMP.section(body,"auto fish (input — sem remote)")
+    COMP.label(body,"Posiciona de frente pra água com a vara equipada antes de ligar.")
+    COMP.button(body,"fish.start","Start Auto Fish",nil,function() startFarm() end)
+    COMP.button(body,"fish.stop","Stop Auto Fish",nil,function() stopFarm() end)
+    COMP.toggle(body,"fish.turbo","Turbo","tempos mínimos, sem jitter — máx velocidade",false,nil)
+    COMP.section(body,"reel never-lose")
+    COMP.label(body,"Controla a barra por FRAME pra manter o peixe sempre dentro dela. Se escapar pra um lado, ajusta o viés abaixo.")
+    COMP.toggle(body,"fish.reelSolver","Reel Solver avulso","só o reel, sem o loop de cast",false,function(on) if on then FISH.startReelController() else if not STATE.flags["fish.farm"] then FISH.setHold(false) end end end)
+    COMP.slider(body,"fish.reelBias","Viés da barra (px)","0=centro no peixe · + segura mais · - solta mais",-60,60,0,1,nil)
+    COMP.button(body,"fish.detect","Detectar minigame","testa se acha a UI do reel/shake",function() local mg=FISH.findReel() local sh=FISH.findShake() NOTIFY.push("detect",(mg and "reel OK" or "reel NÃO").." · "..(sh and "shake OK" or "shake NÃO"),(mg and sh) and "good" or "warn") end)
+    COMP.section(body,"shake")
+    COMP.label(body,"Click-mode: clica o centro + o botão de shake, rápido. Se não pegar, liga a tecla abaixo.")
+    COMP.toggle(body,"fish.shakeKey","Shake por tecla (Espaço)","fallback se o clique não registrar",false,nil)
+    COMP.slider(body,"fish.shakeTimeout","Timeout shake (s)",nil,2,20,8,1,nil)
+    COMP.slider(body,"fish.reelTimeout","Timeout reel (s)",nil,3,30,15,1,nil)
+    COMP.section(body,"cast / vara")
+    COMP.slider(body,"fish.charge","Carga do arremesso (s)","uncalibrated — ajusta pro teu",0.1,3,1.0,0.1,nil)
     COMP.toggle(body,"fish.autoEquip","Auto-equipar vara","usa Backpack, sem remote",false,nil)
     COMP.textbox(body,"fish.rodName","Nome da vara",nil,"ex: Lucky Rod",nil)
     COMP.button(body,"fish.equipNow","Equipar agora",nil,function() local ok=F.equipRodByName(STATE.flags["fish.rodName"] or "") NOTIFY.push("rod",ok and "equipada" or "não achei no backpack",ok and "good" or "warn") end)
-    COMP.section(body,"reel solver (avulso)")
-    COMP.label(body,"Só o solver do minigame, sem o loop de cast. Útil se você arremessa na mão.")
-    COMP.toggle(body,"fish.reelSolver","Reel Solver",nil,false,function(on) if on then _loop("fish.reelSolver",0.03,function() if STATE.flags["fish.reelSolver"] then FISH.reelStep() else FISH.setHold(false) end end) else _stop("fish.reelSolver") FISH.setHold(false) end end)
-    COMP.button(body,"fish.detect","Detectar minigame","testa se o solver acha a UI",function() local mg=FISH.findReel() local sh=FISH.findShake() NOTIFY.push("detect",(mg and "reel OK " or "reel não ")..("· ")..(sh and "shake OK" or "shake não"),(mg or sh) and "good" or "warn") end)
 end
 function TABS.Stats(body)
     COMP.section(body,"progress / stats (cliente)")
-    COMP.label(body,"Lê e escreve no TEU player/rod — só toca em você, nunca em ReplicatedStorage, então não dá o ban do scan. Se o teu build honra a escrita (você viu honrar), funciona.")
-    COMP.label(body,"TESTE real vs fake: escreve Progress alto, pesca 1 peixe. Barra encheu rápido = real. Número subiu mas pesca igual = cosmético.")
+    COMP.label(body,"Escreve no TEU player/rod — só toca em você, sem scan, sem ban. TESTE: escreve alto, pesca 1, barra encheu rápido = real; igual = cosmético.")
     local defs={
         {k="progress",l="Progress Speed",def=500,mx=10000},
         {k="trueprog",l="True Progress",def=100,mx=5000},
         {k="luck",l="Luck",def=1000,mx=100000},
     }
-    local achouAlgum=false
     for _,e in ipairs(defs) do
-        if STATS.find(e.k) then
-            achouAlgum=true
-            COMP.info(body,e.l.." (atual)",function() local v=STATS.read(e.k) return v~=nil and tostring(v) or "—" end)
-            COMP.slider(body,"stat.v."..e.k,e.l,nil,0,e.mx,e.def,1,nil)
-            COMP.button(body,"stat.w."..e.k,"Escrever "..e.l,nil,function() local ok,w=STATS.write(e.k,STATE.flags["stat.v."..e.k] or e.def) NOTIFY.push("stat",ok and (e.l.." escrito") or tostring(w),ok and "good" or "warn") end)
-        else
-            COMP.label(body,e.l..": não achei exposto agora. Entra no jogo por completo e toca em 'Reprocurar stats'.")
-        end
+        COMP.info(body,e.l.." (atual)",function() local v=STATS.read(e.k) return v~=nil and tostring(v) or "não achei" end)
+        COMP.slider(body,"stat.v."..e.k,e.l,nil,0,e.mx,e.def,1,nil)
+        COMP.button(body,"stat.w."..e.k,"Escrever "..e.l,nil,function() local ok,w=STATS.write(e.k,STATE.flags["stat.v."..e.k] or e.def) NOTIFY.push("stat",ok and (e.l.." = "..(STATE.flags["stat.v."..e.k] or e.def)) or tostring(w),ok and "good" or "warn") end)
     end
-    if STATS.find("xp") then COMP.info(body,"XP (atual)",function() local v=STATS.read("xp") return v~=nil and tostring(v) or "—" end) end
-    if not achouAlgum then COMP.label(body,"Se nenhum aparecer nem após reprocurar, me diz o NOME exato que o valor tinha no hub antigo — eu adiciono esse nome na busca.") end
+    COMP.info(body,"XP (atual)",function() local v=STATS.read("xp") return v~=nil and tostring(v) or "não achei" end)
+    COMP.section(body,"valor custom (se o nome padrão não achar)")
+    COMP.label(body,"Se o progress não aparecer certo, põe aqui o NOME EXATO do valor que o hub antigo usava. Ele procura só no teu player.")
+    COMP.textbox(body,"stat.customName","Nome do valor",nil,"ex: ProgressSpeed",nil)
+    COMP.slider(body,"stat.customVal","Valor",nil,0,100000,1000,1,nil)
+    COMP.button(body,"stat.customWrite","Escrever custom",nil,function() local nm=STATE.flags["stat.customName"] or "" if nm=="" then NOTIFY.push("stat","põe o nome do valor","warn") return end local ok,w=STATS.writeNames({nm},STATE.flags["stat.customVal"] or 1000) NOTIFY.push("stat",ok and (nm.." escrito") or tostring(w),ok and "good" or "warn") end)
     COMP.section(body,"rescan")
     COMP.button(body,"stat.rescan","Reprocurar stats",nil,function() STATS._cache={} UI.tabs.Stats.built=false UI.buildTab("Stats") NOTIFY.push("stats","reprocurado","good") end)
 end
 function TABS.Player(body)
-    COMP.section(body,"movimento (próprio personagem)")
+    COMP.section(body,"movimento")
     COMP.slider(body,"player.speed","WalkSpeed",nil,8,250,16,1,function(v) CHAR.speed=v CHAR.applySpeed() end)
     COMP.slider(body,"player.jump","JumpPower",nil,30,400,50,1,function(v) CHAR.jump=v CHAR.applyJump() end)
     COMP.toggle(body,"player.infjump","Infinite Jump",nil,false,function(on) if on then CHAR.startInfJump() else CHAR.stopInfJump() end end)
     COMP.toggle(body,"player.noclip","Noclip",nil,false,function(on) if on then CHAR.startNoclip() else CHAR.stopNoclip() end end)
     COMP.toggle(body,"player.wow","Walk on Water",nil,false,function(on) if on then CHAR.startWOW() else CHAR.stopWOW() end end)
     COMP.toggle(body,"player.afk","Anti-AFK",nil,false,function(on) if on then CHAR.startAFK() else CHAR.stopAFK() end end)
-    COMP.label(body,"Stealth ligado clampa speed<=32 e jump<=90 (aba Stealth).")
     COMP.section(body,"utilidade")
     COMP.button(body,"player.respawn","Respawn",nil,function() local _,_,h=U.getChar(0.5) if h then h.Health=0 end end)
     COMP.button(body,"player.rejoin","Rejoin",nil,function() TeleportService:Teleport(game.PlaceId,LocalPlayer) end)
 end
 function TABS.Stealth(body)
     COMP.section(body,"comportamento")
-    COMP.label(body,"Humaniza o loop de input (jitter) e clampa movimento. NÃO é bypass de anti-cheat. Alt continua sendo o escudo real.")
+    COMP.label(body,"Humaniza o loop (jitter) e clampa movimento. NÃO é bypass de anti-cheat. Alt é o escudo real. (Turbo na aba Fish ignora o jitter.)")
     COMP.toggle(body,"stealth.on","Stealth ligado",nil,false,function() CHAR.applySpeed() CHAR.applyJump() end)
-    COMP.toggle(body,"stealth.jitter","Timing Jitter","±15% nos tempos do loop",true,nil)
+    COMP.toggle(body,"stealth.jitter","Timing Jitter",nil,true,nil)
     COMP.toggle(body,"stealth.clampMove","Clamp Movimento","speed<=32, jump<=90",true,function() CHAR.applySpeed() CHAR.applyJump() end)
 end
 function TABS.Info(body)
-    local function many(items,fmt)
-        task.spawn(function()
-            for i,it in ipairs(items) do
-                if not body.Parent then return end
-                COMP.label(body,fmt(it))
-                if i%15==0 then task.wait() end
-            end
-        end)
-    end
-    COMP.section(body,"luck (wiki)")
+    local function many(items,fmt) task.spawn(function() for i,it in ipairs(items) do if not body.Parent then return end COMP.label(body,fmt(it)) if i%15==0 then task.wait() end end end) end
+    COMP.section(body,"reel (mecânica)")
+    for _,s in ipairs(CONTENT.reelInfo) do COMP.label(body,"• "..s) end
+    COMP.section(body,"luck")
     for _,s in ipairs(CONTENT.luckInfo) do COMP.label(body,"• "..s) end
-    COMP.section(body,"progress (wiki)")
-    for _,s in ipairs(CONTENT.progressInfo) do COMP.label(body,"• "..s) end
-    COMP.section(body,"luck rods")
-    for _,r in ipairs(CONTENT.luckRods) do COMP.label(body,"• "..r) end
-    COMP.section(body,"luck enchants")
-    for _,e in ipairs(CONTENT.luckEnchants) do COMP.label(body,"• "..e) end
-    COMP.section(body,"luck baits")
-    for _,b in ipairs(CONTENT.luckBaits) do COMP.label(body,"• "..b) end
-    COMP.section(body,"totens de luck/weather")
-    for _,tt in ipairs(CONTENT.totems) do COMP.label(body,"• "..tt.name.." — "..(tt.note or "")) end
-    COMP.section(body,"mutações (multiplicador)")
-    many(CONTENT.mutations,function(m) return string.format("• %-14s ×%s",m.name,tostring(m.mult)) end)
-    COMP.section(body,"eventos")
-    for _,e in ipairs(CONTENT.events) do COMP.label(body,"• "..e.name.." — "..(e.note or "")) end
-    COMP.section(body,"rods ("..#CONTENT.rods..")")
-    many(CONTENT.rods,function(r) return "• "..r end)
-    COMP.section(body,"baits ("..#CONTENT.baits..")")
-    many(CONTENT.baits,function(b) return "• "..b end)
+    COMP.section(body,"luck rods") for _,r in ipairs(CONTENT.luckRods) do COMP.label(body,"• "..r) end
+    COMP.section(body,"luck enchants") for _,e in ipairs(CONTENT.luckEnchants) do COMP.label(body,"• "..e) end
+    COMP.section(body,"luck baits") for _,b in ipairs(CONTENT.luckBaits) do COMP.label(body,"• "..b) end
+    COMP.section(body,"totens") for _,tt in ipairs(CONTENT.totems) do COMP.label(body,"• "..tt.name.." — "..(tt.note or "")) end
+    COMP.section(body,"mutações") many(CONTENT.mutations,function(m) return string.format("• %-14s ×%s",m.name,tostring(m.mult)) end)
+    COMP.section(body,"eventos") for _,e in ipairs(CONTENT.events) do COMP.label(body,"• "..e.name.." — "..(e.note or "")) end
+    COMP.section(body,"rods ("..#CONTENT.rods..")") many(CONTENT.rods,function(r) return "• "..r end)
+    COMP.section(body,"baits ("..#CONTENT.baits..")") many(CONTENT.baits,function(b) return "• "..b end)
     COMP.section(body,"enchants")
     local allEn={} for _,g in ipairs({CONTENT.enchants.regular,CONTENT.enchants.cosmic,CONTENT.enchants.twisted,CONTENT.enchants.sovereign}) do for _,n in ipairs(g) do table.insert(allEn,n) end end
     many(allEn,function(e) return "• "..e end)
-    COMP.section(body,"tiers de peixe")
-    for _,tr in ipairs(CONTENT.fishTiers) do COMP.label(body,"• "..tr) end
+    COMP.section(body,"tiers") for _,tr in ipairs(CONTENT.fishTiers) do COMP.label(body,"• "..tr) end
 end
 function TABS.Settings(body)
     COMP.section(body,"config")
     COMP.button(body,"set.save","Save Config",nil,function() SAVE.write() NOTIFY.push("config","salvo","good") end)
     COMP.button(body,"set.wipe","Wipe Config",nil,function() STATE.flags={} STATE.favorites={} SAVE.write() NOTIFY.push("config","zerado","warn") end)
     COMP.section(body,"sobre")
-    COMP.label(body,"VOID HUB v"..CONFIG.version.." — safe core. Sem scan de ReplicatedStorage, sem fire de remote: é o que evita o insta-ban do Fisch.")
-    COMP.label(body,"Farm = simulação de input (igual macro). Stats escreve só no teu player.")
-    COMP.button(body,"set.unload","Unload VOID HUB",nil,function() for name,c in pairs(STATE.connections) do pcall(function() c:Disconnect() end) STATE.connections[name]=nil end for k in pairs(STATE.threads) do STATE.flags[k]=false end FISH.setHold(false) CHAR.stopNoclip() CHAR.stopInfJump() CHAR.stopWOW() CHAR.stopAFK() if UI.root then UI.root:Destroy() end getgenv().VoidHub_Loaded=nil end)
+    COMP.label(body,"VOID HUB v"..CONFIG.version.." — safe core. Sem scan de ReplicatedStorage, sem remote: é o que mata o insta-ban.")
+    COMP.label(body,"Farm = input (macro). Reel never-lose controla por frame. Stats escreve só no teu player.")
+    COMP.button(body,"set.unload","Unload VOID HUB",nil,function() for name,c in pairs(STATE.connections) do pcall(function() c:Disconnect() end) STATE.connections[name]=nil end for k in pairs(STATE.threads) do STATE.flags[k]=false end FISH.stopReelController() CHAR.stopNoclip() CHAR.stopInfJump() CHAR.stopWOW() CHAR.stopAFK() if UI.root then UI.root:Destroy() end getgenv().VoidHub_Loaded=nil end)
 end
 
 --==================================================================================================
@@ -621,7 +609,8 @@ local function init()
     UI.build()
     UI.selectTab(STATE.activeTab or "Main")
     if STATE.flags["main.hud"] and STATE.hud then STATE.hud.Visible=true end
-    UI.setStatus("pronto · sem scan de ReplicatedStorage · sem remote","good")
-    NOTIFY.push(CONFIG.name.." "..CONFIG.version,"safe core + stats — farm por input, sem tocar na árvore do jogo.","good",6)
+    FISH.startReelController()
+    UI.setStatus("pronto · never-lose armado · sem scan/remote","good")
+    NOTIFY.push(CONFIG.name.." "..CONFIG.version,"reel never-lose + shake + stats. Farm por input.","good",6)
 end
 U.safe(init)
