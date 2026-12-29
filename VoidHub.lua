@@ -1,8 +1,8 @@
--- VoidHub.lua  v1.5.1
--- changelog v1.5.1:
---   FIX FREEZE: scan de remotes não recursa mais em Models (era o que travava o cliente no Fisch:
---     dezenas de milhares de instâncias varridas síncronas). Teto de 50000 nós. Scan inicial agora
---     roda num thread depois do game carregar, então o hub abre na hora sem congelar.
+-- VoidHub.lua  v1.5.2
+-- changelog v1.5.2:
+--   FIX TRAVA AO ABRIR REMOTES: dropdown monta a lista de opções só quando é aberto (não na criação),
+--     e a lista "todos os remotes vivos" é desenhada aos poucos (20 por frame). Aba Remotes abre sem travar.
+--   v1.5.1: FIX FREEZE no scan — sem recursão em Models, teto 50000 nós, scan inicial em thread pós-load.
 --   v1.5.0: Remote Browser (amarra remotes na tela, sem dump) + override salvo no config.
 --   v1.4.1: resolver v2 (match fuzzy por token + nome da pasta pai + threshold + score).
 --   v1.4.0: STEALTH (jitter/clamp/tp-guard/rate-limit), OPT, resolver auto-rescan.
@@ -36,7 +36,7 @@ end
 -- CONFIG
 --==================================================================================================
 local CONFIG = {
-    name="VOID HUB", sub="Fisch", version="1.5.1", folder="VoidHub", saveFile="VoidHub/config.json",
+    name="VOID HUB", sub="Fisch", version="1.5.2", folder="VoidHub", saveFile="VoidHub/config.json",
     theme={
         bg0=Color3.fromRGB(10,10,16), bg1=Color3.fromRGB(16,16,24), bg2=Color3.fromRGB(22,22,34),
         bg3=Color3.fromRGB(28,28,42), line=Color3.fromRGB(46,50,78), text=Color3.fromRGB(235,236,244),
@@ -687,12 +687,20 @@ function COMP.dropdown(parent,id,title,desc,options,default,onChange)
     local pop=Instance.new("ScrollingFrame") pop.BackgroundColor3=t.bg3 pop.BorderSizePixel=0 pop.Position=UDim2.new(1,-188,0,38) pop.Size=UDim2.new(0,150,0,0) pop.ScrollBarThickness=2 pop.ScrollBarImageColor3=t.accent pop.CanvasSize=UDim2.new(0,0,0,0) pop.AutomaticCanvasSize=Enum.AutomaticSize.Y pop.Visible=false pop.ZIndex=5 pop.Parent=row corner(pop,UDim.new(0,6)) stroke(pop,t.line,1,0.3)
     local pll=Instance.new("UIListLayout") pll.Parent=pop
     local current
+    local _opts=options or {}
+    local _built=false
     local function choose(v,silent) current=v STATE.flags[id]=v txt.Text=tostring(v) if not silent and onChange then U.safe(onChange,v) end if not silent then SAVE.write() end end
-    local function rebuild(opts) for _,ch in ipairs(pop:GetChildren()) do if ch:IsA("TextButton") then ch:Destroy() end end for _,opt in ipairs(opts) do local b=Instance.new("TextButton") b.BackgroundColor3=t.bg3 b.BorderSizePixel=0 b.AutoButtonColor=true b.Size=UDim2.new(1,0,0,22) b.Text=tostring(opt) b.Font=t.font b.TextSize=11 b.TextColor3=t.text b.ZIndex=6 b.Parent=pop b.MouseButton1Click:Connect(function() choose(opt) pop.Visible=false row.Size=UDim2.new(1,0,0,46) end) end end
-    rebuild(options) local initial=STATE.flags[id] or default or options[1] choose(initial,true) if onChange then task.spawn(function() U.safe(onChange,initial) end) end
-    dd.MouseButton1Click:Connect(function() pop.Visible=not pop.Visible local k=0 for _,ch in ipairs(pop:GetChildren()) do if ch:IsA("TextButton") then k=k+1 end end local h=math.min(200,k*22) pop.Size=UDim2.new(0,150,0,h) row.Size=pop.Visible and UDim2.new(1,0,0,46+h+6) or UDim2.new(1,0,0,46) end)
+    local function rebuild(opts) _opts=opts _built=true for _,ch in ipairs(pop:GetChildren()) do if ch:IsA("TextButton") then ch:Destroy() end end for _,opt in ipairs(opts) do local b=Instance.new("TextButton") b.BackgroundColor3=t.bg3 b.BorderSizePixel=0 b.AutoButtonColor=true b.Size=UDim2.new(1,0,0,22) b.Text=tostring(opt) b.Font=t.font b.TextSize=11 b.TextColor3=t.text b.ZIndex=6 b.Parent=pop b.MouseButton1Click:Connect(function() choose(opt) pop.Visible=false row.Size=UDim2.new(1,0,0,46) end) end end
+    local initial=STATE.flags[id] or default or (options and options[1]) choose(initial,true) if onChange then task.spawn(function() U.safe(onChange,initial) end) end
+    dd.MouseButton1Click:Connect(function()
+        if not _built then rebuild(_opts) end
+        pop.Visible=not pop.Visible
+        local k=0 for _,ch in ipairs(pop:GetChildren()) do if ch:IsA("TextButton") then k=k+1 end end
+        local h=math.min(200,k*22) pop.Size=UDim2.new(0,150,0,h)
+        row.Size=pop.Visible and UDim2.new(1,0,0,46+h+6) or UDim2.new(1,0,0,46)
+    end)
     STATE.featureIndex[id]={tab=parent.Name,title=title,control=row} _fav(id,star)
-    return {set=choose,get=function() return current end,setOptions=rebuild}
+    return {set=choose,get=function() return current end,setOptions=function(opts) _opts=opts if _built then rebuild(opts) end end}
 end
 function COMP.textbox(parent,id,title,desc,ph,onSubmit)
     local t=CONFIG.theme local row,star=_row(parent,title,desc)
@@ -956,9 +964,13 @@ function TABS.Remotes(body)
     if #all==0 then
         COMP.label(body,"Nenhum remote achado ainda. Toque em 'Rescan remotes vivos' depois que o jogo carregar por completo.")
     else
-        for _,inst in ipairs(all) do
-            COMP.label(body,"• ["..U.classify(inst).."] "..inst:GetFullName())
-        end
+        task.spawn(function()
+            for i,inst in ipairs(all) do
+                if not body.Parent then return end
+                COMP.label(body,"• ["..U.classify(inst).."] "..inst:GetFullName())
+                if i%20==0 then task.wait() end
+            end
+        end)
     end
 end
 function TABS.Settings(body)
